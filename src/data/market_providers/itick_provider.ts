@@ -1,0 +1,104 @@
+// ============================================================
+// ff-signal-sf1 — iTick WebSocket Provider (CORRIGÉ)
+// ============================================================
+
+import WebSocket from 'ws';
+import { BaseProvider, ProviderConfig, ProviderStream } from './base_provider';
+import { logger } from '../../utils/logger';
+
+export class ITickProvider extends BaseProvider {
+  private pendingSubscriptions: ProviderStream[] = [];
+  
+  constructor(config: ProviderConfig) {
+    super(config, 'itick');
+  }
+  
+  async connect(): Promise < void > {
+    return new Promise((resolve, reject) => {
+      if (this.ws) {
+        try { this.ws.close(); } catch {}
+      }
+      
+      const url = this.config.wsUrl;
+      logger.info(`🔗 iTick connexion à ${url}`);
+      
+      this.ws = new WebSocket(url);
+      
+      this.ws.on('open', () => {
+        this.connected = true;
+        this.reconnectAttempts = 0;
+        logger.info('🔗 iTick WebSocket connecté');
+        
+        // Souscrire aux symboles en attente
+        for (const sub of this.pendingSubscriptions) {
+          this.subscribe(sub);
+        }
+        this.pendingSubscriptions = [];
+        
+        this.emit('connected');
+        resolve();
+      });
+      
+      this.ws.on('message', (data: WebSocket.Data) => {
+        try {
+          const msg = JSON.parse(data.toString());
+          if (msg.s && msg.ld !== undefined) {
+            this.emit('tick', {
+              symbol: msg.s,
+              price: msg.ld,
+              volume: msg.v || 0,
+              direction: msg.d,
+              bid: msg.b,
+              ask: msg.a,
+              timestamp: msg.t,
+              raw: msg,
+            });
+          }
+        } catch {}
+      });
+      
+      this.ws.on('error', (error) => {
+        logger.error('❌ iTick WebSocket error:', error.message);
+        this.emit('error', error);
+        reject(error);
+      });
+      
+      this.ws.on('close', () => {
+        logger.warn('⚠️  iTick WebSocket fermé');
+        this.connected = false;
+        this.emit('disconnected');
+        this.handleReconnect();
+      });
+    });
+  }
+  
+  subscribe(stream: ProviderStream): void {
+    const symbolKey = stream.symbol;
+    
+    if (!this.connected) {
+      this.pendingSubscriptions.push(stream);
+      return;
+    }
+    
+    if (!this.subscriptions.has(symbolKey)) {
+      this.subscriptions.add(symbolKey);
+      this.ws?.send(JSON.stringify({
+        type: 'subscribe',
+        symbol: stream.symbol,
+      }));
+      logger.info(`📡 iTick souscrit à ${symbolKey}`);
+    }
+  }
+  
+  unsubscribe(stream: ProviderStream): void {
+    this.subscriptions.delete(stream.symbol);
+  }
+  
+  close(): void {
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
+    this.connected = false;
+  }
+}
